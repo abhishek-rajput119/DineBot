@@ -12,8 +12,8 @@ OK, FAIL = True, False
 
 
 def run_scenario(replies, cook=(), serve=()):
-    cook_sim, serve_sim = ScriptedSimulator(cook), ScriptedSimulator(serve)
-    agent = RestaurantOrderAgent(Settings.from_env(), io=ScriptedIO(replies),
+    cook_sim, serve_sim, io = ScriptedSimulator(cook), ScriptedSimulator(serve), ScriptedIO(replies)
+    agent = RestaurantOrderAgent(Settings.from_env(), io=io,
                                  cook_simulator=cook_sim, serve_simulator=serve_sim)
     final = agent.run()
     first = final["order_history"][0]
@@ -22,12 +22,14 @@ def run_scenario(replies, cook=(), serve=()):
     # every scripted cook/serve outcome must have been used, i.e. the flow went the expected way
     assert not cook_sim._outcomes, f"unused cook outcomes: {cook_sim._outcomes}"
     assert not serve_sim._outcomes, f"unused serve outcomes: {serve_sim._outcomes}"
+    # every scripted reply must have been asked for, i.e. the chat ended exactly where expected
+    assert not io._replies, f"unused user replies: {io._replies}"
     return final, first
 
 
 def test_tc1_three_unavailable_dishes_end_on_order_retries():
     final, first = run_scenario(["4 pieces of crochet", "1 plate paneer masala",
-                                 "1 plate litti-chokha", "no"])
+                                 "1 plate litti-chokha"])
     assert first["final_result"] == FinalResult.NOT_COMPLETED
     assert first["status"] == Status.NOT_AVAILABLE
     assert final["order_retries"] == 0
@@ -47,7 +49,7 @@ def test_tc3_serve_fails_once_recook_succeeds():
 
 def test_tc4_unrelated_partial_rejected_then_unavailable_ends_on_order_retries():
     final, first = run_scenario(["Who won the football world cup in 2022?", "6 momos",
-                                 "no, I want 2 plates of biryani instead", "no"])
+                                 "no, I want 2 plates of biryani instead"])
     assert first["final_result"] == FinalResult.NOT_COMPLETED
     assert first["dish_name"].lower() == "biryani"
     assert final["order_retries"] == 0
@@ -63,3 +65,10 @@ def test_tc6_partial_rejected_cook_fail_serve_fails_twice_overall_fail():
                                 cook=[FAIL, OK, OK], serve=[FAIL, FAIL])
     assert first["dish_name"] == "Pizza"
     assert first["final_result"] == FinalResult.NOT_COMPLETED
+
+
+def test_three_unrelated_inputs_end_without_reorder_prompt():
+    final, first = run_scenario(["asfkgj;gWJO", "FAJKLJLEWJF", "give me code for 2 sum"])
+    assert first["status"] == Status.INVALID
+    assert first["final_result"] == FinalResult.NOT_COMPLETED
+    assert final["order_retries"] == 0

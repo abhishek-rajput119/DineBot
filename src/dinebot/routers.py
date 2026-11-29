@@ -1,6 +1,6 @@
 """Conditional-edge routing functions. Each reads the state and returns the next node name."""
 
-from .state import OrderState, Status
+from .state import OrderState, Status, order_attempts_exhausted
 
 TAKE_ORDER = "take_order"
 ORDER_CONFIRM = "order_confirm"
@@ -54,6 +54,11 @@ class Router:
         if state["serve_retries"] > 0 and state["cook_retries"] > 0:
             return COOK
         return APOLOGIZE
+
+    @staticmethod
+    def after_apologize(state: OrderState) -> str:
+        # Order attempts used up -> the chat ends; no "order anything else?" prompt.
+        return END_CHAT if order_attempts_exhausted(state) else REORDER
 
     @staticmethod
     def after_reorder(state: OrderState) -> str:

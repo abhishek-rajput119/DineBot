@@ -53,7 +53,7 @@ class RestaurantOrderAgent:
         g.add_conditional_edges(r.COOK, r.Router.after_cook, [r.SERVE, r.COOK, r.APOLOGIZE])
         g.add_conditional_edges(r.SERVE, r.Router.after_serve, [r.COMPLETE, r.COOK, r.APOLOGIZE])
         g.add_edge(r.COMPLETE, r.REORDER)
-        g.add_edge(r.APOLOGIZE, r.REORDER)
+        g.add_conditional_edges(r.APOLOGIZE, r.Router.after_apologize, [r.REORDER, END])
         g.add_conditional_edges(r.REORDER, r.Router.after_reorder,
                                 [r.TAKE_ORDER, r.ORDER_CONFIRM, END])
         return g.compile()
