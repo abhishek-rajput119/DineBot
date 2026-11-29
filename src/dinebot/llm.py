@@ -110,17 +110,21 @@ class OrderLLM:
         )
 
     def interpret_reorder(self, user_text: str) -> UserDecision:
-        """Action is 'new_order' (dish given), 'yes' (wants to order, no dish yet) or 'no'."""
+        """Action is 'new_order' (dish given), 'yes' (wants to order, no dish yet),
+        'no' (explicit decline) or 'unclear' (anything else - the caller asks again)."""
         system = f"""
             The customer was asked "Would you like to order anything else?".
-            Respond with JSON only: {{"action": "new_order" | "yes" | "no", "dish_name": str, "quantity": int}}
+            Respond with JSON only: {{"action": "new_order" | "yes" | "no" | "unclear", "dish_name": str, "quantity": int}}
             - new_order: they name ANY dish (even one not on the menu); fill dish_name & quantity (default 1).
             If the dish clearly refers to one of these menu dishes, use the exact menu spelling: {self._menu_names()}.
             - yes: they want to order more but did not name a dish.
-            - no: they decline, or the reply is unrelated to ordering food.
+            - no: they clearly decline or say they are done (e.g. "no", "nothing", "that's all", "bye", "exit").
+            - unclear: anything else - gibberish, unrelated text, or a reply you cannot interpret.
         """
         data = self._chat_json(system, user_text)
-        action = data.get("action") if data.get("action") in {"new_order", "yes", "no"} else "no"
+        action = data.get("action")
+        if action not in {"new_order", "yes", "no", "unclear"}:
+            action = "unclear"  # never end the chat on a reply we could not interpret
         return UserDecision(action=action, dish_name=str(data.get("dish_name") or "").strip(),
                             quantity=self._to_int(data.get("quantity")))
 

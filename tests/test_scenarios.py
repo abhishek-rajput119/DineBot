@@ -72,3 +72,9 @@ def test_three_unrelated_inputs_end_without_reorder_prompt():
     assert first["status"] == Status.INVALID
     assert first["final_result"] == FinalResult.NOT_COMPLETED
     assert final["order_retries"] == 0
+
+
+def test_unclear_reorder_reply_is_asked_again_not_exit():
+    final, first = run_scenario(["2 plates of noodles", "raja", "no"], cook=[OK], serve=[OK])
+    assert first["final_result"] == FinalResult.COMPLETED
+    assert len(final["order_history"]) == 1
