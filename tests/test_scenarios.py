@@ -2,11 +2,11 @@
 
 import pytest
 
-from restaurantmanagement.config import Settings
-from restaurantmanagement.console import ScriptedIO
-from restaurantmanagement.graph import RestaurantOrderAgent
-from restaurantmanagement.simulator import ScriptedSimulator
-from restaurantmanagement.state import FinalResult, Status
+from dinebot.config import Settings
+from dinebot.console import ScriptedIO
+from dinebot.graph import RestaurantOrderAgent
+from dinebot.simulator import ScriptedSimulator
+from dinebot.state import FinalResult, Status
 
 OK, FAIL = True, False
 

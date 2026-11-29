@@ -1,14 +1,14 @@
-# Restaurant Order Management Agent (LangGraph + Groq)
+# DineBot – Restaurant Order Management Agent (LangGraph + Groq)
 
 Single-dish order flow: `take_order → order_confirm → (user_decision) → cook ⇄ serve → complete | apologize → reorder → (next order | END)`. Stock is deducted when an order is served; each new order gets fresh retry counters.
 
 ## Run
 ```bash
 uv sync
-uv run restaurantmanagement      # requires GROQ_API_KEY in .env
+uv run dinebot                   # requires GROQ_API_KEY in .env
 ```
 
-## Layout (`src/restaurantmanagement/`)
+## Layout (`src/dinebot/`)
 | File | Purpose |
 |---|---|
 | `config.py` | `Settings` – model, retry counts, failure probabilities |

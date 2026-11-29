@@ -1,7 +1,7 @@
 [project]
-name = "restaurantmanagement"
+name = "dinebot"
 version = "0.1.0"
-description = "Add your description here"
+description = "DineBot: a LangGraph restaurant order management agent"
 readme = "README.md"
 authors = [
     { name = "Abhishek Rajput", email = "abrajput119@gmail.com" }
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-restaurantmanagement = "restaurantmanagement:main"
+dinebot = "dinebot:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
