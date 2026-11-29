@@ -1,0 +1,124 @@
+"""Groq-backed LLM helper: order extraction, decision interpretation, user messages."""
+
+import json
+from dataclasses import dataclass
+from typing import Literal
+
+from groq import Groq
+
+from .menu import Menu
+
+
+@dataclass
+class ParsedOrder:
+    is_food_order: bool
+    dish_name: str = ""
+    quantity: int = 0
+
+
+DecisionAction = Literal["accept_partial", "new_order", "cancel", "unclear", "yes", "no"]
+
+
+@dataclass
+class UserDecision:
+    action: DecisionAction
+    dish_name: str = ""
+    quantity: int = 0
+
+
+class OrderLLM:
+    def __init__(self, api_key: str, model: str, menu: Menu) -> None:
+        self._client = Groq(api_key=api_key)
+        self._model = model
+        self._menu = menu
+
+    # ---- low-level -------------------------------------------------------
+
+    def _chat(self, system: str, user: str, json_mode: bool = False) -> str:
+        kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0,
+            **kwargs,
+        )
+        return response.choices[0].message.content or ""
+
+    def _chat_json(self, system: str, user: str) -> dict:
+        try:
+            return json.loads(self._chat(system, user, json_mode=True))
+        except (json.JSONDecodeError, TypeError):
+            return {}
+
+    @staticmethod
+    def _to_int(value) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 0
+
+    def _menu_names(self) -> str:
+        return ", ".join(self._menu.dish_names())
+
+    # ---- tasks -----------------------------------------------------------
+
+    def extract_order(self, user_text: str) -> ParsedOrder:
+        system = f"""You extract food orders for a restaurant ordering agent.
+An order is ONE dish and a quantity. Respond with JSON only:
+{{"is_food_order": bool, "dish_name": str, "quantity": int}}
+Rules:
+- If the message is not about ordering food, set is_food_order=false, dish_name="", quantity=0.
+- If the dish clearly refers to one of these menu dishes, use the exact menu spelling: {self._menu_names()}.
+  Otherwise keep the dish name exactly as the user wrote it (do NOT substitute a different dish).
+- If no quantity is stated, use 1. Convert number words to integers.
+- If several dishes are mentioned, take only the first one."""
+        data = self._chat_json(system, user_text)
+        return ParsedOrder(
+            is_food_order=bool(data.get("is_food_order")),
+            dish_name=str(data.get("dish_name") or "").strip(),
+            quantity=self._to_int(data.get("quantity")),
+        )
+
+    def interpret_decision(self, user_text: str, context: str, partial_allowed: bool) -> UserDecision:
+        options = '"accept_partial", "new_order", "cancel", "unclear"' if partial_allowed \
+            else '"new_order", "cancel", "unclear"'
+        system = f"""You interpret a restaurant customer's reply after their order could not be fully served.
+Context: {context}
+Respond with JSON only: {{"action": one of [{options}], "dish_name": str, "quantity": int}}
+- accept_partial: the customer agrees to take the available (smaller) quantity of the same dish.
+- new_order: the customer names ANY dish (even one NOT on the menu - availability is checked later),
+  fill dish_name & quantity; quantity defaults to 1.
+  If the dish clearly refers to one of these menu dishes, use the exact menu spelling: {self._menu_names()}.
+- cancel: the customer does not want to order anymore.
+- unclear: anything else (including requests unrelated to food ordering)."""
+        data = self._chat_json(system, user_text)
+        action = data.get("action")
+        allowed = {"new_order", "cancel", "unclear"} | ({"accept_partial"} if partial_allowed else set())
+        if action not in allowed:
+            action = "unclear"
+        return UserDecision(
+            action=action,
+            dish_name=str(data.get("dish_name") or "").strip(),
+            quantity=self._to_int(data.get("quantity")),
+        )
+
+    def interpret_reorder(self, user_text: str) -> UserDecision:
+        """Action is 'new_order' (dish given), 'yes' (wants to order, no dish yet) or 'no'."""
+        system = f"""The customer was asked "Would you like to order anything else?".
+Respond with JSON only: {{"action": "new_order" | "yes" | "no", "dish_name": str, "quantity": int}}
+- new_order: they name ANY dish (even one not on the menu); fill dish_name & quantity (default 1).
+  If the dish clearly refers to one of these menu dishes, use the exact menu spelling: {self._menu_names()}.
+- yes: they want to order more but did not name a dish.
+- no: they decline, or the reply is unrelated to ordering food."""
+        data = self._chat_json(system, user_text)
+        action = data.get("action") if data.get("action") in {"new_order", "yes", "no"} else "no"
+        return UserDecision(action=action, dish_name=str(data.get("dish_name") or "").strip(),
+                            quantity=self._to_int(data.get("quantity")))
+
+    def compose(self, instruction: str, context: str) -> str:
+        system = f"""You are a polite restaurant food-ordering assistant. Reply in 1-2 short sentences.
+Base your reply only on this context, do not invent facts. Context: {context}"""
+        return self._chat(system, instruction).strip()
