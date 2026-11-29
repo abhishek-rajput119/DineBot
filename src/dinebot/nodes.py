@@ -8,7 +8,7 @@ from .console import UserIO
 from .llm import OrderLLM
 from .menu import Menu
 from .simulator import OutcomeSimulator
-from .state import FinalResult, OrderDetails, OrderState, Status
+from .state import FinalResult, OrderDetails, OrderState, Status, order_attempts_exhausted
 
 
 def describe_state(state: OrderState) -> str:
@@ -215,7 +215,10 @@ class ApologizeNode(BaseNode):
             "were left to re-cook).",
             describe_state(state),
         )
-        return {"messages": [self.say(text)], "final_result": FinalResult.NOT_COMPLETED,
+        messages = [self.say(text)]
+        if order_attempts_exhausted(state):  # graph ends here, so close the chat
+            messages.append(self.say("Thank you for visiting! Goodbye. 👋"))
+        return {"messages": messages, "final_result": FinalResult.NOT_COMPLETED,
                 "order_history": [history_entry(state, FinalResult.NOT_COMPLETED)]}
 
 

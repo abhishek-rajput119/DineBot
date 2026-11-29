@@ -43,6 +43,14 @@ class OrderState(TypedDict):
     order_history: Annotated[list[dict], operator.add]  # one entry per finished order in this chat
 
 
+ORDER_STAGE_STATUSES = (Status.INVALID, Status.PARTIAL, Status.NOT_AVAILABLE)
+
+
+def order_attempts_exhausted(state: "OrderState") -> bool:
+    """True when the order failed at the ordering stage because all order attempts were used up."""
+    return state["order_retries"] <= 0 and state["status"] in ORDER_STAGE_STATUSES
+
+
 def fresh_order_fields(order_retries: int, cook_retries: int, serve_retries: int) -> dict:
     """Per-order fields, reset at the start of every new order in the same chat."""
     return {
