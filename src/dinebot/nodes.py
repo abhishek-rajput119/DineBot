@@ -231,9 +231,18 @@ class ReorderNode(BaseNode):
         super().__init__(llm, io, menu)
         self.fresh_fields = fresh_fields
 
+    PROMPT = "Would you like to order anything else?"
+    CLARIFY = ("Sorry, I didn't catch that. Tell me a dish and quantity to order "
+               "(e.g. '2 Samosa'), or say 'no' to finish.")
+
     def __call__(self, state: OrderState) -> dict:
-        messages, reply = self.ask("Would you like to order anything else?")
+        messages, reply = self.ask(self.PROMPT)
         decision = self.llm.interpret_reorder(reply)
+        # Only an explicit "no" ends the chat; unclear replies are asked again.
+        while decision.action == "unclear":
+            more, reply = self.ask(self.CLARIFY)
+            messages += more
+            decision = self.llm.interpret_reorder(reply)
 
         if decision.action == "new_order" and decision.dish_name and decision.quantity > 0:
             update = self.fresh_fields()
