@@ -2,6 +2,44 @@
 
 All changes to DineBot are recorded here, newest first.
 
+## 2026-11-30 – Shorter re-ask at the decision step; limit on unclear replies to "order anything else?"
+
+### Problems
+1. When a customer gave an off-topic or unclear reply at the "different order or cancel?" step, the LLM wrote the whole explanation of the failed order again ("rajkachori is not available…"). This felt repetitive and did not respond to what the customer had said.
+2. At "Would you like to order anything else?" there was no limit on unclear or gibberish replies. The bot asked again forever, and those replies never cost an attempt.
+
+### Changes
+| File | Change |
+|---|---|
+| `nodes.py` | `UserDecisionNode` checks whether it is asking again, which is the case when its own message was the last one in the chat. If so, it shows only the options, e.g. "Please choose: place a different order, or cancel." The status is not explained again. The first time it asks, it still uses the full LLM-written explanation. |
+| `config.py` | New setting `reorder_attempts = 3`. |
+| `graph.py` | Passes `reorder_attempts` to `ReorderNode`. |
+| `nodes.py` | Each unclear reply to `ReorderNode` now costs one attempt, and the clarify message shows how many are left. After 3 unclear replies the bot says "Sorry, I still couldn't understand your reply, so I'll end the chat here.", then goodbye, then END. A clear "no", a dish, or "yes" works as before. The counter starts again at 3 each time the bot asks "order anything else?". |
+| `tests/test_scenarios.py` | The rajkachori test now also checks that exactly one short "Please choose:" re-ask appears. Added `test_three_gibberish_reorder_replies_end_chat`. |
+
+Tests: `uv run pytest -q` → 10 passed.
+
+## 2026-11-30 – Off-topic reply at the "different order or cancel?" step gets the food-agent message
+
+### Bug
+The customer ordered "4 rajkachori", which is not on the menu. The bot asked them to place a different order or cancel. They replied "give me cricket updates for india team" and then "i want cricket update". Both times the bot only said "Sorry, I couldn't act on that reply." and then repeated its question. After the second reply the chat ended because the order attempts were used up. The bot never said it is a food-ordering agent, which `prompt.md` requires for input unrelated to food. It also never warned that each reply was using up an order attempt.
+
+### Root cause
+- `OrderLLM.interpret_decision` (`llm.py`) had no way to mark a reply as off-topic. Its prompt grouped "requests unrelated to food ordering" under `unclear`.
+- `UserDecisionNode` (`nodes.py`) answered every `unclear` reply with the fixed text "Sorry, I couldn't act on that reply." and took away one attempt without saying so.
+- `TakeOrderNode` already gives the "I'm a food-ordering agent" reply, but only on the first order prompt. The decision prompt never got the same handling.
+
+Ending the chat after 3 attempts is correct according to `prompt.md`, and TC4 also counts an unrelated question as an attempt. What was wrong is the reply the customer got along the way.
+
+### Fix
+| File | Change |
+|---|---|
+| `llm.py` | `interpret_decision` has a new action, `unrelated`, for off-topic questions or requests such as sports, news, weather or code. `unclear` now covers only gibberish or food-related replies the bot cannot interpret. |
+| `nodes.py` | For an `unrelated` reply, `UserDecisionNode` now says it is a food-ordering AI agent and not a general-purpose assistant, and that the reply used one order attempt, with the number left. The `unclear` reply also states the attempts left. Both still cost one attempt, as before. |
+| `tests/test_scenarios.py` | Added `test_unrelated_reply_at_decision_gets_food_agent_message`, which replays the reported chat. |
+
+Tests: `uv run pytest -q` → 9 passed.
+
 ## 2026-11-29 – Unclear reply to "order anything else?" no longer ends the chat
 
 ### Bug

@@ -16,7 +16,7 @@ class ParsedOrder:
     quantity: int = 0
 
 
-DecisionAction = Literal["accept_partial", "new_order", "cancel", "unclear", "yes", "no"]
+DecisionAction = Literal["accept_partial", "new_order", "cancel", "unrelated", "unclear", "yes", "no"]
 
 
 @dataclass
@@ -85,8 +85,8 @@ class OrderLLM:
         )
 
     def interpret_decision(self, user_text: str, context: str, partial_allowed: bool) -> UserDecision:
-        options = '"accept_partial", "new_order", "cancel", "unclear"' if partial_allowed \
-            else '"new_order", "cancel", "unclear"'
+        options = '"accept_partial", "new_order", "cancel", "unrelated", "unclear"' if partial_allowed \
+            else '"new_order", "cancel", "unrelated", "unclear"'
         system = f"""
             You interpret a restaurant customer's reply after their order could not be fully served.
             Context: {context}
@@ -96,11 +96,13 @@ class OrderLLM:
             fill dish_name & quantity; quantity defaults to 1.
             If the dish clearly refers to one of these menu dishes, use the exact menu spelling: {self._menu_names()}.
             - cancel: the customer does not want to order anymore.
-            - unclear: anything else (including requests unrelated to food ordering).
+            - unrelated: a question or request that has nothing to do with food ordering
+            (e.g. sports/cricket scores, news, weather, coding, general knowledge).
+            - unclear: anything else - gibberish or a food-related reply you cannot interpret.
         """
         data = self._chat_json(system, user_text)
         action = data.get("action")
-        allowed = {"new_order", "cancel", "unclear"} | ({"accept_partial"} if partial_allowed else set())
+        allowed = {"new_order", "cancel", "unrelated", "unclear"} | ({"accept_partial"} if partial_allowed else set())
         if action not in allowed:
             action = "unclear"
         return UserDecision(

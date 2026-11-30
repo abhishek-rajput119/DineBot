@@ -41,7 +41,7 @@ class RestaurantOrderAgent:
         g.add_node(r.SERVE, ServeNode(*deps, self.serve_simulator))
         g.add_node(r.COMPLETE, CompleteNode(*deps))
         g.add_node(r.APOLOGIZE, ApologizeNode(*deps))
-        g.add_node(r.REORDER, ReorderNode(*deps, self._fresh_fields))
+        g.add_node(r.REORDER, ReorderNode(*deps, self._fresh_fields, self.settings.reorder_attempts))
 
         g.add_edge(START, r.TAKE_ORDER)
         g.add_conditional_edges(r.TAKE_ORDER, r.Router.after_take_order,

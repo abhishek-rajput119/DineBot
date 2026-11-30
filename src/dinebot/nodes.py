@@ -103,6 +103,11 @@ class UserDecisionNode(BaseNode):
 
     name = "user_decision"
 
+    def _is_reask(self, state: OrderState) -> bool:
+        """True when this node's last turn ended on an unrelated/unclear reply (it routed back here)."""
+        messages = state["messages"]
+        return bool(messages) and getattr(messages[-1], "name", None) == self.name
+
     def __call__(self, state: OrderState) -> dict:
         partial_allowed = state["status"] == Status.PARTIAL
         new_order_allowed = state["order_retries"] > 0
@@ -114,12 +119,17 @@ class UserDecisionNode(BaseNode):
         if new_order_allowed:
             choices.append("place a different order")
         choices.append("cancel")
-        prompt = self.llm.compose(
-            "Explain the order status to the customer (partial or not available, using the quantities) "
-            f"and ask them to choose: {', or '.join(choices)}. "
-            f"Mention they have {state['order_retries']} order attempt(s) left.",
-            context,
-        )
+        if self._is_reask(state):
+            # The status was already explained and the last reply was unrelated/unclear:
+            # just repeat the options instead of re-explaining the same order.
+            prompt = f"Please choose: {', or '.join(choices)}."
+        else:
+            prompt = self.llm.compose(
+                "Explain the order status to the customer (partial or not available, using the quantities) "
+                f"and ask them to choose: {', or '.join(choices)}. "
+                f"Mention they have {state['order_retries']} order attempt(s) left.",
+                context,
+            )
         messages, reply = self.ask(prompt)
         decision = self.llm.interpret_decision(reply, context, partial_allowed)
 
@@ -139,9 +149,21 @@ class UserDecisionNode(BaseNode):
                                  available_quantity="0")
             return {"messages": messages, "order": order, "status": Status.PENDING}
 
-        # Unclear reply (or a new order with no attempts left): costs one attempt, status unchanged.
-        messages.append(self.say("Sorry, I couldn't act on that reply."))
-        return {"messages": messages, "order_retries": max(state["order_retries"] - 1, 0)}
+        # Unrelated / unclear reply (or a new order with no attempts left): costs one attempt,
+        # status unchanged. Tell the customer why and how many attempts remain.
+        attempts_left = max(state["order_retries"] - 1, 0)
+        if decision.action == "unrelated":
+            text = self.llm.compose(
+                "The user's reply is unrelated to food ordering. Tell them you are a food-ordering AI "
+                "agent, not a general-purpose assistant, so you cannot help with that. Say this reply "
+                "used one order attempt and state how many are left.",
+                f"user_message={reply!r}, order_attempts_left={attempts_left}",
+            )
+        else:
+            text = (f"Sorry, I couldn't act on that reply. That used one order attempt "
+                    f"({attempts_left} left).")
+        messages.append(self.say(text))
+        return {"messages": messages, "order_retries": attempts_left}
 
 
 class CookNode(BaseNode):
@@ -227,20 +249,29 @@ class ReorderNode(BaseNode):
 
     name = "reorder"
 
-    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu, fresh_fields: Callable[[], dict]) -> None:
+    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu, fresh_fields: Callable[[], dict],
+                 attempts: int) -> None:
         super().__init__(llm, io, menu)
         self.fresh_fields = fresh_fields
+        self.attempts = attempts
 
     PROMPT = "Would you like to order anything else?"
     CLARIFY = ("Sorry, I didn't catch that. Tell me a dish and quantity to order "
-               "(e.g. '2 Samosa'), or say 'no' to finish.")
+               "(e.g. '2 Samosa'), or say 'no' to finish. Attempts left: {left}.")
+    GIVE_UP = "Sorry, I still couldn't understand your reply, so I'll end the chat here."
 
     def __call__(self, state: OrderState) -> dict:
         messages, reply = self.ask(self.PROMPT)
         decision = self.llm.interpret_reorder(reply)
-        # Only an explicit "no" ends the chat; unclear replies are asked again.
+        # Each unclear reply costs one attempt; when they run out the chat ends.
+        attempts_left = self.attempts
         while decision.action == "unclear":
-            more, reply = self.ask(self.CLARIFY)
+            attempts_left -= 1
+            if attempts_left <= 0:
+                messages.append(self.say(self.GIVE_UP))
+                messages.append(self.say("Thank you for visiting! Goodbye. 👋"))
+                return {"messages": messages}
+            more, reply = self.ask(self.CLARIFY.format(left=attempts_left))
             messages += more
             decision = self.llm.interpret_reorder(reply)
 
