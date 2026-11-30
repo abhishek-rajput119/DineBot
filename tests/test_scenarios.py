@@ -78,3 +78,29 @@ def test_unclear_reorder_reply_is_asked_again_not_exit():
     final, first = run_scenario(["2 plates of noodles", "raja", "no"], cook=[OK], serve=[OK])
     assert first["final_result"] == FinalResult.COMPLETED
     assert len(final["order_history"]) == 1
+
+
+def test_unrelated_reply_at_decision_gets_food_agent_message():
+    # reorder gibberish -> clarify; unavailable dish; two off-topic replies use up the attempts.
+    final, _ = run_scenario(["2 plates of noodles", "wv342nt,jblke.", "4 rajkachori",
+                             "give me cricket updates for india team", "i want cricket update"],
+                            cook=[OK], serve=[OK])
+    last = final["order_history"][-1]
+    assert len(final["order_history"]) == 2
+    assert last["status"] == Status.NOT_AVAILABLE
+    assert last["final_result"] == FinalResult.NOT_COMPLETED
+    assert final["order_retries"] == 0
+    decision_texts = [m.content for m in final["messages"]
+                      if getattr(m, "name", None) == "user_decision" and m.type == "ai"]
+    assert not any(t.startswith("Sorry, I couldn't act on that reply") for t in decision_texts)
+    # after an off-topic reply the bot only repeats the options, it does not re-explain rajkachori
+    reasks = [t for t in decision_texts if t.startswith("Please choose:")]
+    assert len(reasks) == 1  # second off-topic reply used the last attempt -> apology, no re-ask
+
+
+def test_three_gibberish_reorder_replies_end_chat():
+    final, first = run_scenario(["2 plates of noodles", "wv342nt,jblke.", "qqq zzz", "asdf;lkj"],
+                                cook=[OK], serve=[OK])
+    assert first["final_result"] == FinalResult.COMPLETED
+    assert len(final["order_history"]) == 1
+    assert final["messages"][-2].content == "Sorry, I still couldn't understand your reply, so I'll end the chat here."

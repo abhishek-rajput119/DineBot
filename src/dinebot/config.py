@@ -13,6 +13,7 @@ class Settings:
     order_retries: int = 3
     cook_retries: int = 2
     serve_retries: int = 2
+    reorder_attempts: int = 3  # unclear replies allowed at "order anything else?" before the chat ends
     cook_fail_probability: float = 0.4
     serve_fail_probability: float = 0.4
 
