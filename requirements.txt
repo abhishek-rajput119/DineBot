@@ -1,0 +1,5 @@
+# Installed by Vercel's Python runtime. Keep in sync with pyproject.toml.
+flask>=3.1.3
+groq>=1.7.0
+langgraph>=1.2.24
+python-dotenv>=1.2.4

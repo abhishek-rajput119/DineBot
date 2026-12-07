@@ -1,14 +1,26 @@
-"""Graph nodes. Each node is a callable class that returns a partial state update."""
+"""Graph nodes. Each node is a callable class that returns a partial state update.
 
-from collections.abc import Callable
+The chat is turn-based so it can run behind a web server: an *ask* node shows a question,
+sets `awaiting` and ends the graph run; the next run starts at the matching *reply* node,
+which reads `state["user_input"]`.
+
+Nodes never print. They send events through LangGraph's stream writer, which the console
+or the web backend turns into output:
+  {"type": "message", "node", "text"}        a complete message
+  {"type": "message_start", "node"}          start of an LLM-written (streamed) message
+  {"type": "token", "text"}                  next piece of that message
+  {"type": "message_end", "node", "text"}    end of it, with the full text
+"""
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.config import get_stream_writer
 
-from .console import UserIO
 from .llm import OrderLLM
 from .menu import Menu
 from .simulator import OutcomeSimulator
-from .state import FinalResult, OrderDetails, OrderState, Status, order_attempts_exhausted
+from .state import Awaiting, FinalResult, OrderDetails, OrderState, Status, order_attempts_exhausted
+
+GOODBYE = "Thank you for visiting! Goodbye. 👋"
 
 
 def describe_state(state: OrderState) -> str:
@@ -25,18 +37,40 @@ def describe_state(state: OrderState) -> str:
 class BaseNode:
     name: str = "base"
 
-    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu) -> None:
+    def __init__(self, llm: OrderLLM) -> None:
         self.llm = llm
-        self.io = io
-        self.menu = menu
 
     def say(self, text: str) -> AIMessage:
-        self.io.say(text)
+        get_stream_writer()({"type": "message", "node": self.name, "text": text})
         return AIMessage(content=text, name=self.name)
 
-    def ask(self, prompt: str) -> tuple[list, str]:
-        reply = self.io.ask(prompt)
-        return [AIMessage(content=prompt, name=self.name), HumanMessage(content=reply)], reply
+    def say_llm(self, instruction: str, context: str) -> AIMessage:
+        """LLM-written message, streamed token by token."""
+        write = get_stream_writer()
+        write({"type": "message_start", "node": self.name})
+        parts = []
+        for piece in self.llm.compose_stream(instruction, context):
+            parts.append(piece)
+            write({"type": "token", "text": piece})
+        text = "".join(parts).strip()
+        write({"type": "message_end", "node": self.name, "text": text})
+        return AIMessage(content=text, name=self.name)
+
+    @staticmethod
+    def heard(state: OrderState) -> HumanMessage:
+        return HumanMessage(content=state["user_input"])
+
+
+# ---- ordering ---------------------------------------------------------------
+
+class AskOrderNode(BaseNode):
+    name = "ask_order"
+
+    def __call__(self, state: OrderState) -> dict:
+        prompt = ("What would you like to order? (one dish and a quantity)"
+                  if state["status"] == Status.PENDING
+                  else "Please tell me the dish and quantity you'd like to order.")
+        return {"messages": [self.say(prompt)], "awaiting": Awaiting.ORDER}
 
 
 class TakeOrderNode(BaseNode):
@@ -45,22 +79,20 @@ class TakeOrderNode(BaseNode):
     name = "take_order"
 
     def __call__(self, state: OrderState) -> dict:
-        prompt = ("What would you like to order? (one dish and a quantity)"
-                  if state["status"] == Status.PENDING
-                  else "Please tell me the dish and quantity you'd like to order.")
-        messages, reply = self.ask(prompt)
+        reply = state["user_input"]
+        messages = [self.heard(state)]
         parsed = self.llm.extract_order(reply)
 
         if not parsed.is_food_order or not parsed.dish_name or parsed.quantity <= 0:
             if not parsed.is_food_order:
-                text = self.llm.compose(
+                messages.append(self.say_llm(
                     "The user's message is unrelated to food ordering. Tell them you are a food-ordering "
                     "AI agent, not a general-purpose assistant, and invite them to place an order.",
                     f"user_message={reply!r}, order_attempts_left={state['order_retries'] - 1}",
-                )
+                ))
             else:
-                text = "I couldn't understand a valid dish and quantity (quantity must be at least 1)."
-            messages.append(self.say(text))
+                messages.append(self.say(
+                    "I couldn't understand a valid dish and quantity (quantity must be at least 1)."))
             return {"messages": messages, "status": Status.INVALID,
                     "order_retries": state["order_retries"] - 1}
 
@@ -70,16 +102,17 @@ class TakeOrderNode(BaseNode):
 
 
 class OrderConfirmNode(BaseNode):
-    """Checks the menu and decides CONFIRMED / PARTIAL / NOT_AVAILABLE."""
+    """Checks this chat's menu stock and decides CONFIRMED / PARTIAL / NOT_AVAILABLE."""
 
     name = "order_confirm"
 
     def __call__(self, state: OrderState) -> dict:
+        menu = Menu(state["menu_stock"])
         order = dict(state["order"])
-        canonical = self.menu.canonical_name(order["dish_name"])
+        canonical = menu.canonical_name(order["dish_name"])
         if canonical:
             order["dish_name"] = canonical
-        available = self.menu.available_quantity(order["dish_name"])
+        available = menu.available_quantity(order["dish_name"])
         order["available_quantity"] = str(available)
 
         if available == 0:
@@ -98,40 +131,52 @@ class OrderConfirmNode(BaseNode):
         return update
 
 
-class UserDecisionNode(BaseNode):
+# ---- partial / not available ------------------------------------------------
+
+def decision_choices(state: OrderState) -> list[str]:
+    choices = []
+    if state["status"] == Status.PARTIAL:
+        choices.append(f"accept the available {state['order']['available_quantity']}")
+    if state["order_retries"] > 0:
+        choices.append("place a different order")
+    choices.append("cancel")
+    return choices
+
+
+class AskDecisionNode(BaseNode):
     """Partial / unavailable order: ask the user to accept partial, re-order or cancel."""
+
+    name = "ask_decision"
+
+    def __call__(self, state: OrderState) -> dict:
+        choices = ", or ".join(decision_choices(state))
+        if state["decision_reask"]:
+            # The status was already explained and the last reply was unrelated/unclear (which
+            # cost one attempt): state the count and repeat the options, no re-explanation.
+            # The count is fixed text, never LLM-written, so it is always right.
+            message = self.say(f"That used one order attempt ({state['order_retries']} left). "
+                               f"Please choose: {choices}.")
+        else:
+            message = self.say_llm(
+                "Explain the order status to the customer (partial or not available, using the quantities) "
+                f"and ask them to choose: {choices}. "
+                f"Mention they have {state['order_retries']} order attempt(s) left.",
+                describe_state(state),
+            )
+        return {"messages": [message], "awaiting": Awaiting.DECISION, "decision_reask": False}
+
+
+class UserDecisionNode(BaseNode):
+    """Reads the reply to the accept / re-order / cancel question."""
 
     name = "user_decision"
 
-    def _is_reask(self, state: OrderState) -> bool:
-        """True when this node's last turn ended on an unrelated/unclear reply (it routed back here)."""
-        messages = state["messages"]
-        return bool(messages) and getattr(messages[-1], "name", None) == self.name
-
     def __call__(self, state: OrderState) -> dict:
+        reply = state["user_input"]
+        messages = [self.heard(state)]
         partial_allowed = state["status"] == Status.PARTIAL
         new_order_allowed = state["order_retries"] > 0
-        context = describe_state(state)
-
-        choices = []
-        if partial_allowed:
-            choices.append(f"accept the available {state['order']['available_quantity']}")
-        if new_order_allowed:
-            choices.append("place a different order")
-        choices.append("cancel")
-        if self._is_reask(state):
-            # The status was already explained and the last reply was unrelated/unclear:
-            # just repeat the options instead of re-explaining the same order.
-            prompt = f"Please choose: {', or '.join(choices)}."
-        else:
-            prompt = self.llm.compose(
-                "Explain the order status to the customer (partial or not available, using the quantities) "
-                f"and ask them to choose: {', or '.join(choices)}. "
-                f"Mention they have {state['order_retries']} order attempt(s) left.",
-                context,
-            )
-        messages, reply = self.ask(prompt)
-        decision = self.llm.interpret_decision(reply, context, partial_allowed)
+        decision = self.llm.interpret_decision(reply, describe_state(state), partial_allowed)
 
         if decision.action == "accept_partial":
             order = dict(state["order"])
@@ -150,27 +195,27 @@ class UserDecisionNode(BaseNode):
             return {"messages": messages, "order": order, "status": Status.PENDING}
 
         # Unrelated / unclear reply (or a new order with no attempts left): costs one attempt,
-        # status unchanged. Tell the customer why and how many attempts remain.
-        attempts_left = max(state["order_retries"] - 1, 0)
+        # status unchanged. ask_decision then states the attempts left (or apologize ends the order).
         if decision.action == "unrelated":
-            text = self.llm.compose(
+            messages.append(self.say_llm(
                 "The user's reply is unrelated to food ordering. Tell them you are a food-ordering AI "
-                "agent, not a general-purpose assistant, so you cannot help with that. Say this reply "
-                "used one order attempt and state how many are left.",
-                f"user_message={reply!r}, order_attempts_left={attempts_left}",
-            )
+                "agent, not a general-purpose assistant, so you cannot help with that. "
+                "Do not mention attempts or retries.",
+                f"user_message={reply!r}",
+            ))
         else:
-            text = (f"Sorry, I couldn't act on that reply. That used one order attempt "
-                    f"({attempts_left} left).")
-        messages.append(self.say(text))
-        return {"messages": messages, "order_retries": attempts_left}
+            messages.append(self.say("Sorry, I couldn't act on that reply."))
+        return {"messages": messages, "order_retries": max(state["order_retries"] - 1, 0),
+                "decision_reask": True}
 
+
+# ---- kitchen ----------------------------------------------------------------
 
 class CookNode(BaseNode):
     name = "cook"
 
-    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu, simulator: OutcomeSimulator) -> None:
-        super().__init__(llm, io, menu)
+    def __init__(self, llm: OrderLLM, simulator: OutcomeSimulator) -> None:
+        super().__init__(llm)
         self.simulator = simulator
 
     def __call__(self, state: OrderState) -> dict:
@@ -193,8 +238,8 @@ class CookNode(BaseNode):
 class ServeNode(BaseNode):
     name = "serve"
 
-    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu, simulator: OutcomeSimulator) -> None:
-        super().__init__(llm, io, menu)
+    def __init__(self, llm: OrderLLM, simulator: OutcomeSimulator) -> None:
+        super().__init__(llm)
         self.simulator = simulator
 
     def __call__(self, state: OrderState) -> dict:
@@ -208,6 +253,8 @@ class ServeNode(BaseNode):
         return {"messages": [self.say(text)], "status": Status.SERVE_FAILED, "serve_retries": serve_left}
 
 
+# ---- end of an order ----------------------------------------------------------
+
 def history_entry(state: OrderState, result: FinalResult) -> dict:
     order = state["order"]
     return {"dish_name": order["dish_name"], "quantity": order["required_quantity"],
@@ -219,10 +266,12 @@ class CompleteNode(BaseNode):
 
     def __call__(self, state: OrderState) -> dict:
         order = state["order"]
-        self.menu.deduct(order["dish_name"], order["required_quantity"])
-        text = self.llm.compose("Tell the customer their order is complete and enjoy the meal.",
-                                describe_state(state))
-        return {"messages": [self.say(text)], "final_result": FinalResult.COMPLETED,
+        menu = Menu(state["menu_stock"])
+        menu.deduct(order["dish_name"], order["required_quantity"])
+        message = self.say_llm("Tell the customer their order is complete and enjoy the meal.",
+                               describe_state(state))
+        return {"messages": [message], "final_result": FinalResult.COMPLETED,
+                "menu_stock": menu.stock(),
                 "order_history": [history_entry(state, FinalResult.COMPLETED)]}
 
 
@@ -230,50 +279,64 @@ class ApologizeNode(BaseNode):
     name = "apologize"
 
     def __call__(self, state: OrderState) -> dict:
-        text = self.llm.compose(
+        messages = [self.say_llm(
             "Apologize to the customer that their order could not be completed. Give the reason based on "
             "the status and retry counters (e.g. order attempts used up, order cancelled, cooking failed "
             "after all retries, serving failed after all retries, or serving failed and no cook retries "
             "were left to re-cook).",
             describe_state(state),
-        )
-        messages = [self.say(text)]
+        )]
+        update = {"final_result": FinalResult.NOT_COMPLETED,
+                  "order_history": [history_entry(state, FinalResult.NOT_COMPLETED)]}
         if order_attempts_exhausted(state):  # graph ends here, so close the chat
-            messages.append(self.say("Thank you for visiting! Goodbye. 👋"))
-        return {"messages": messages, "final_result": FinalResult.NOT_COMPLETED,
-                "order_history": [history_entry(state, FinalResult.NOT_COMPLETED)]}
+            messages.append(self.say(GOODBYE))
+            update["awaiting"] = Awaiting.DONE
+        return {"messages": messages, **update}
 
 
-class ReorderNode(BaseNode):
-    """After an order finishes, offer another order in the same chat (fresh retry counters)."""
+# ---- another order? -----------------------------------------------------------
 
-    name = "reorder"
+class AskReorderNode(BaseNode):
+    """Offers another order. After an unclear reply it asks again, showing the attempts left."""
 
-    def __init__(self, llm: OrderLLM, io: UserIO, menu: Menu, fresh_fields: Callable[[], dict],
-                 attempts: int) -> None:
-        super().__init__(llm, io, menu)
-        self.fresh_fields = fresh_fields
-        self.attempts = attempts
+    name = "ask_reorder"
 
     PROMPT = "Would you like to order anything else?"
     CLARIFY = ("Sorry, I didn't catch that. Tell me a dish and quantity to order "
                "(e.g. '2 Samosa'), or say 'no' to finish. Attempts left: {left}.")
-    GIVE_UP = "Sorry, I still couldn't understand your reply, so I'll end the chat here."
+
+    def __init__(self, llm: OrderLLM, max_attempts: int) -> None:
+        super().__init__(llm)
+        self.max_attempts = max_attempts
 
     def __call__(self, state: OrderState) -> dict:
-        messages, reply = self.ask(self.PROMPT)
-        decision = self.llm.interpret_reorder(reply)
-        # Each unclear reply costs one attempt; when they run out the chat ends.
-        attempts_left = self.attempts
-        while decision.action == "unclear":
-            attempts_left -= 1
-            if attempts_left <= 0:
-                messages.append(self.say(self.GIVE_UP))
-                messages.append(self.say("Thank you for visiting! Goodbye. 👋"))
-                return {"messages": messages}
-            more, reply = self.ask(self.CLARIFY.format(left=attempts_left))
-            messages += more
-            decision = self.llm.interpret_reorder(reply)
+        left = state["reorder_attempts_left"]
+        prompt = self.CLARIFY.format(left=left) if left < self.max_attempts else self.PROMPT
+        return {"messages": [self.say(prompt)], "awaiting": Awaiting.REORDER}
+
+
+class ReorderNode(BaseNode):
+    """Reads the reply to "order anything else?" and starts the next order (fresh retry counters)."""
+
+    name = "reorder"
+
+    GIVE_UP = "Sorry, I still couldn't understand your reply, so I'll end the chat here."
+
+    def __init__(self, llm: OrderLLM, fresh_fields) -> None:
+        super().__init__(llm)
+        self.fresh_fields = fresh_fields
+
+    def __call__(self, state: OrderState) -> dict:
+        messages = [self.heard(state)]
+        decision = self.llm.interpret_reorder(state["user_input"])
+
+        if decision.action == "unclear":
+            # Each unclear reply costs one attempt; when they run out the chat ends.
+            left = state["reorder_attempts_left"] - 1
+            if left <= 0:
+                messages += [self.say(self.GIVE_UP), self.say(GOODBYE)]
+                return {"messages": messages, "reorder_attempts_left": 0, "awaiting": Awaiting.DONE}
+            return {"messages": messages, "reorder_attempts_left": left}
 
         if decision.action == "new_order" and decision.dish_name and decision.quantity > 0:
             update = self.fresh_fields()
@@ -283,5 +346,5 @@ class ReorderNode(BaseNode):
         if decision.action == "yes":
             return {"messages": messages, **self.fresh_fields()}
 
-        messages.append(self.say("Thank you for visiting! Goodbye. 👋"))
-        return {"messages": messages}
+        messages.append(self.say(GOODBYE))
+        return {"messages": messages, "awaiting": Awaiting.DONE}

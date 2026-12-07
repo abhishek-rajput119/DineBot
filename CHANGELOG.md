@@ -2,6 +2,48 @@
 
 All changes to DineBot are recorded here, newest first.
 
+## 2026-12-08 – Web app (Flask + Vercel) with streaming replies
+
+Branch: `feature/flask-web-app` (from `hotfix/reorder-attempt`).
+
+### What's new
+- A web page with the chat on the left and the menu on the right, in a dark theme. The menu shows this chat's live stock, highlights the dish being ordered and greys out sold-out dishes. Below it is a status card with order/cook/serve retries left and the orders in this chat. On small screens the menu is a collapsible panel.
+- LLM replies stream from Groq to the browser over Server-Sent Events. The browser types them out at a steady pace, because Groq often sends a whole reply in under 0.1 s. Fixed messages (cook/serve updates, prompts) are typed out the same way.
+- Deployable to Vercel (`api/index.py`, `vercel.json`, `requirements.txt`). See the README.
+
+### Core change: the graph is now turn-based
+A web server can't block on `input()`, so each graph run now handles one user reply:
+- New `ask_order`, `ask_decision` and `ask_reorder` nodes show the question, set `state["awaiting"]` and end the run. `take_order`, `user_decision` and `reorder` read `state["user_input"]` in the next run. `Router.entry` picks the start node from `awaiting`.
+- The `while` loop in `ReorderNode` is now graph edges. The unclear-reply count moved to `state["reorder_attempts_left"]`, and the short re-ask flag moved to `state["decision_reask"]`.
+- Nodes no longer print. They send events through LangGraph's stream writer. `RestaurantOrderAgent.turn()` yields them, and `run(io)` drives a whole chat for the console and the scenario tests.
+- Menu stock is part of the state (`menu_stock`), so each chat has its own stock.
+- `OrderLLM.compose()` is replaced by `compose_stream()` (Groq `stream=True`).
+- All retry rules and routing are unchanged. The 10 existing scenario tests pass without changes to their scripts.
+
+### State is kept by the browser (no database)
+After each turn the server signs the state with `itsdangerous` and `DINEBOT_SECRET_KEY`, and the browser sends the token back with the next message. A modified token gets 400. The message history isn't in the token, so it stays about 0.5 KB. On Vercel `DINEBOT_SECRET_KEY` is required. Locally a random key is used, with a warning. Public-link limits: 300 characters per message, 40 turns per chat.
+
+### Bug found while testing
+After an off-topic reply at the decision step, the LLM-written message said "you have 0 attempts left" when 1 was left. The node passed the correct number, but the LLM subtracted one again. The count is now fixed text in the re-ask: "That used one order attempt (1 left). Please choose: …". The LLM message only explains that the bot is a food-ordering agent.
+
+### Files
+| Path | Change |
+|---|---|
+| `src/dinebot/state.py` | `Awaiting`, `user_input`, `decision_reask`, `reorder_attempts_left`, `menu_stock` |
+| `src/dinebot/nodes.py` | Ask/reply node split; stream-writer output; per-chat stock |
+| `src/dinebot/routers.py`, `graph.py` | Entry router, new edges, `turn()` / `run(io)` |
+| `src/dinebot/llm.py` | `compose_stream()` |
+| `src/dinebot/console.py`, `main.py` | `ConsoleIO` / `ScriptedIO` use `show(event)` / `read()` |
+| `src/dinebot/menu.py` | `Menu.stock()` |
+| `backend/` | Flask app, signed state token, SSE streaming |
+| `frontend/` | Page, dark theme CSS, chat client |
+| `api/index.py`, `vercel.json`, `requirements.txt`, `.vercelignore` | Vercel deployment |
+| `pyproject.toml` | Added `flask`; pytest `pythonpath = ["."]` |
+| `tests/test_web.py` | 10 offline tests with a fake LLM: SSE events, streaming, per-chat stock, short re-ask, reorder limit, tampered token, bad input, LLM failure |
+| `README.md` | Local run, Vercel deploy, API, layout |
+
+Tests: `uv run pytest -q` → 20 passed.
+
 ## 2026-11-30 – Shorter re-ask at the decision step; limit on unclear replies to "order anything else?"
 
 ### Problems

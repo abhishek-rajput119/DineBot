@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DineBot · Order with AI</title>
+  <meta name="color-scheme" content="dark">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🍽️</span>
+      <span class="brand-name">DineBot</span>
+      <span class="brand-tag">AI food ordering</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-ghost menu-toggle" id="menu-toggle" aria-controls="sidebar" aria-expanded="false">Menu</button>
+      <button type="button" class="btn" id="new-chat">New chat</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="chat" aria-label="Conversation">
+      <div class="messages" id="messages" role="log" aria-live="polite"></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <input id="input" name="message" type="text" maxlength="{{ max_chars }}"
+               placeholder="e.g. 2 plates of noodles" aria-label="Your message" disabled>
+        <button type="submit" class="btn btn-primary" id="send" disabled>Send</button>
+      </form>
+    </section>
+
+    <aside class="sidebar" id="sidebar" aria-label="Menu and order status">
+      <section class="card">
+        <h2 class="card-title">Menu <span class="card-sub">in stock</span></h2>
+        <ul class="menu" id="menu">
+          {% for dish, qty in menu.items() %}
+          <li class="menu-item" data-dish="{{ dish }}">
+            <span class="dish">{{ dish }}</span>
+            <span class="qty">{{ qty }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+
+      <section class="card" id="status-card">
+        <h2 class="card-title">Current order</h2>
+        <div class="order-line" id="order-line">No order yet</div>
+        <div class="pill" id="status-pill" data-status="PENDING">PENDING</div>
+        <dl class="retries">
+          <div><dt>Order tries</dt><dd id="r-order">–</dd></div>
+          <div><dt>Cook retries</dt><dd id="r-cook">–</dd></div>
+          <div><dt>Serve retries</dt><dd id="r-serve">–</dd></div>
+        </dl>
+        <h3 class="history-title">This chat</h3>
+        <ol class="history" id="history"><li class="muted">No finished orders</li></ol>
+      </section>
+    </aside>
+  </main>
+
+  <script src="{{ url_for('static', filename='js/chat.js') }}" defer></script>
+</body>
+</html>

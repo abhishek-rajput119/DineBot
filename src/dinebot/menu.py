@@ -46,5 +46,9 @@ class Menu:
         if name:
             self._items[name] = max(self._items[name] - quantity, 0)
 
+    def stock(self) -> dict[str, int]:
+        """Copy of the current stock (dish -> quantity)."""
+        return dict(self._items)
+
     def as_text(self) -> str:
         return "\n".join(f"- {name}: {qty}" for name, qty in self._items.items())
