@@ -1,11 +1,12 @@
 from .config import Settings
+from .console import ConsoleIO
 from .graph import RestaurantOrderAgent
 
 
 def main() -> None:
     agent = RestaurantOrderAgent(Settings.from_env())
     print("Menu:\n" + agent.menu.as_text())
-    final = agent.run()
+    final = agent.run(ConsoleIO())
     order = final["order"]
     print("\n--- Orders in this chat ---")
     for i, entry in enumerate(final["order_history"], 1):

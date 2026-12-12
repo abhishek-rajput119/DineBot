@@ -1,20 +1,28 @@
-"""User I/O abstraction so the graph can run interactively or from a script (tests)."""
+"""User I/O for in-process chats: the console, and scripted replies for tests."""
 
 from collections.abc import Iterable
 from typing import Protocol
 
 
 class UserIO(Protocol):
-    def ask(self, prompt: str) -> str: ...
-    def say(self, text: str) -> None: ...
+    def show(self, event: dict) -> None: ...   # a message event from the graph (see nodes.py)
+    def read(self) -> str: ...                 # the user's next reply
 
 
 class ConsoleIO:
-    def ask(self, prompt: str) -> str:
-        return input(f"\n🤖 {prompt}\n👤 You: ").strip()
+    def show(self, event: dict) -> None:
+        kind = event["type"]
+        if kind == "message":
+            print(f"\n🤖 {event['text']}")
+        elif kind == "message_start":
+            print("\n🤖 ", end="", flush=True)
+        elif kind == "token":
+            print(event["text"], end="", flush=True)
+        elif kind == "message_end":
+            print()
 
-    def say(self, text: str) -> None:
-        print(f"\n🤖 {text}")
+    def read(self) -> str:
+        return input("👤 You: ").strip()
 
 
 class ScriptedIO:
@@ -25,16 +33,18 @@ class ScriptedIO:
         self.echo = echo
         self.transcript: list[tuple[str, str]] = []
 
-    def ask(self, prompt: str) -> str:
-        if not self._replies:
-            raise RuntimeError(f"ScriptedIO ran out of replies at prompt: {prompt!r}")
-        reply = self._replies.pop(0)
-        self.transcript += [("agent", prompt), ("user", reply)]
-        if self.echo:
-            print(f"\n🤖 {prompt}\n👤 You: {reply}")
-        return reply
+    def show(self, event: dict) -> None:
+        if event["type"] in ("message", "message_end"):
+            self.transcript.append(("agent", event["text"]))
+            if self.echo:
+                print(f"\n🤖 {event['text']}")
 
-    def say(self, text: str) -> None:
-        self.transcript.append(("agent", text))
+    def read(self) -> str:
+        if not self._replies:
+            last = self.transcript[-1][1] if self.transcript else ""
+            raise RuntimeError(f"ScriptedIO ran out of replies at prompt: {last!r}")
+        reply = self._replies.pop(0)
+        self.transcript.append(("user", reply))
         if self.echo:
-            print(f"\n🤖 {text}")
+            print(f"👤 You: {reply}")
+        return reply

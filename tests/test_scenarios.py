@@ -13,9 +13,9 @@ OK, FAIL = True, False
 
 def run_scenario(replies, cook=(), serve=()):
     cook_sim, serve_sim, io = ScriptedSimulator(cook), ScriptedSimulator(serve), ScriptedIO(replies)
-    agent = RestaurantOrderAgent(Settings.from_env(), io=io,
+    agent = RestaurantOrderAgent(Settings.from_env(),
                                  cook_simulator=cook_sim, serve_simulator=serve_sim)
-    final = agent.run()
+    final = agent.run(io)
     first = final["order_history"][0]
     print(f"\n>> {first} | retries order={final['order_retries']} "
           f"cook={final['cook_retries']} serve={final['serve_retries']}")
@@ -91,10 +91,10 @@ def test_unrelated_reply_at_decision_gets_food_agent_message():
     assert last["final_result"] == FinalResult.NOT_COMPLETED
     assert final["order_retries"] == 0
     decision_texts = [m.content for m in final["messages"]
-                      if getattr(m, "name", None) == "user_decision" and m.type == "ai"]
-    assert not any(t.startswith("Sorry, I couldn't act on that reply") for t in decision_texts)
+                      if getattr(m, "name", None) in ("ask_decision", "user_decision") and m.type == "ai"]
+    assert "Sorry, I couldn't act on that reply." not in decision_texts
     # after an off-topic reply the bot only repeats the options, it does not re-explain rajkachori
-    reasks = [t for t in decision_texts if t.startswith("Please choose:")]
+    reasks = [t for t in decision_texts if "Please choose:" in t]
     assert len(reasks) == 1  # second off-topic reply used the last attempt -> apology, no re-ask
 
 

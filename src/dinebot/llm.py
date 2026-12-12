@@ -1,6 +1,7 @@
-"""Groq-backed LLM helper: order extraction, decision interpretation, user messages."""
+"""Groq-backed LLM helper: order extraction, decision interpretation, streamed user messages."""
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -46,6 +47,20 @@ class OrderLLM:
             **kwargs,
         )
         return response.choices[0].message.content or ""
+
+    def _stream(self, system: str, user: str) -> Iterator[str]:
+        stream = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0,
+            stream=True,
+        )
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
 
     def _chat_json(self, system: str, user: str) -> dict:
         try:
@@ -130,9 +145,17 @@ class OrderLLM:
         return UserDecision(action=action, dish_name=str(data.get("dish_name") or "").strip(),
                             quantity=self._to_int(data.get("quantity")))
 
-    def compose(self, instruction: str, context: str) -> str:
+    def compose_stream(self, instruction: str, context: str) -> Iterator[str]:
+        """Customer-facing message, yielded piece by piece as the LLM writes it."""
         system = f"""
             You are a polite restaurant food-ordering assistant. Reply in 1-2 short sentences.
             Base your reply only on this context, do not invent facts. Context: {context}
         """
-        return self._chat(system, instruction).strip()
+        started = False
+        for piece in self._stream(system, instruction):
+            if not started:  # drop leading whitespace, like str.strip() did
+                piece = piece.lstrip()
+                if not piece:
+                    continue
+                started = True
+            yield piece

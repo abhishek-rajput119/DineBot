@@ -4,17 +4,11 @@ DEFAULT_MENU: dict[str, int] = {
     "Burger": 10,
     "Pizza": 20,
     "Momos": 4,
-    "Pasta": 8,
-    "Sandwich": 12,
-    "French Fries": 15,
     "Paneer Tikka": 6,
-    "Spring Rolls": 10,
     "Noodles": 7,
-    "Manchurian": 5,
     "Dosa": 9,
     "Idli": 12,
     "Samosa": 20,
-    "Garlic Bread": 8,
     "Cold Coffee": 10,
 }
 
@@ -45,6 +39,10 @@ class Menu:
         name = self.canonical_name(dish)
         if name:
             self._items[name] = max(self._items[name] - quantity, 0)
+
+    def stock(self) -> dict[str, int]:
+        """Copy of the current stock (dish -> quantity)."""
+        return dict(self._items)
 
     def as_text(self) -> str:
         return "\n".join(f"- {name}: {qty}" for name, qty in self._items.items())
