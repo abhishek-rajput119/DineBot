@@ -4,17 +4,11 @@ DEFAULT_MENU: dict[str, int] = {
     "Burger": 10,
     "Pizza": 20,
     "Momos": 4,
-    "Pasta": 8,
-    "Sandwich": 12,
-    "French Fries": 15,
     "Paneer Tikka": 6,
-    "Spring Rolls": 10,
     "Noodles": 7,
-    "Manchurian": 5,
     "Dosa": 9,
     "Idli": 12,
     "Samosa": 20,
-    "Garlic Bread": 8,
     "Cold Coffee": 10,
 }
 

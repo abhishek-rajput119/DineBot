@@ -90,7 +90,8 @@ def test_full_order_streams_and_deducts_stock_for_this_chat_only():
     events, token, view, texts = turn(client, token, "2 noodles")
     assert "Order confirmed: 2 x Noodles." in texts
     assert [d["text"] for n, d in events if n == "token"] == ["Streamed ", "reply ", "here."]
-    assert texts[-1] == "Would you like to order anything else?"
+    assert texts[-1] == "Would you like to order anything else? (2 of 3 orders left in this chat)"
+    assert view["orders"] == {"used": 1, "max": 3}
     assert view["menu"]["Noodles"] == 5
     assert view["history"][0]["final_result"] == "COMPLETED"
     # a second chat starts with full stock
@@ -154,3 +155,48 @@ def test_llm_failure_sends_error_and_keeps_old_token():
                        .get_data(as_text=True))
     names = [n for n, _ in events]
     assert "error" in names and "state" not in names and names[-1] == "done"
+
+
+def test_chat_ends_after_three_orders_whatever_the_result():
+    # order 1 completes, order 2 is cancelled, order 3 completes -> chat ends, no reorder prompt
+    client = make_client(cook=[True, True], serve=[True, True])
+    _, token, _, _ = turn(client)
+    _, token, view, texts = turn(client, token, "1 burger")
+    assert "(2 of 3 orders left in this chat)" in texts[-1]
+    _, token, view, _ = turn(client, token, "4 rajkachori")
+    _, token, view, texts = turn(client, token, "cancel")
+    assert view["orders"]["used"] == 2
+    assert texts[-1] == "Would you like to order anything else? (1 of 3 orders left in this chat)"
+    _, token, view, texts = turn(client, token, "2 pizza")
+    assert view["awaiting"] == "done"
+    assert view["orders"] == {"used": 3, "max": 3}
+    assert texts[-2:] == ["You've reached the limit of 3 orders for this chat.",
+                          "Thank you for visiting! Goodbye. 👋"]
+    assert not any("anything else" in t for t in texts)
+    assert client.post("/api/chat", json={"token": token, "message": "1 dosa"}).status_code == 409
+
+
+def test_order_limit_after_a_failed_order_ends_chat():
+    # 3rd order fails in the kitchen: apology, then the limit message (not "order anything else?")
+    client = make_client(cook=[True, True, False, False, False], serve=[True, True])
+    _, token, _, _ = turn(client)
+    _, token, _, _ = turn(client, token, "1 burger")
+    _, token, _, _ = turn(client, token, "1 dosa")
+    _, token, view, texts = turn(client, token, "1 idli")
+    assert view["awaiting"] == "done"
+    assert view["history"][-1]["final_result"] == "NOT_COMPLETED"
+    assert texts[-2] == "You've reached the limit of 3 orders for this chat."
+
+
+def test_old_token_stock_is_matched_to_current_menu():
+    # A chat started before a menu change must not be able to order a removed dish.
+    from backend.sessions import Session, StateCodec
+
+    agent = RestaurantOrderAgent(Settings(groq_api_key="test"), llm=FakeLLM())
+    state = agent.new_state()
+    state["menu_stock"] = {"Manchurian": 5, "Burger": 3}  # old menu: removed dish + reduced stock
+    codec = StateCodec("k")
+    loaded = codec.load(codec.dump(Session(state=state, turns=0))).state
+    assert "Manchurian" not in loaded["menu_stock"]
+    assert loaded["menu_stock"]["Burger"] == 3     # this chat's stock is kept
+    assert loaded["menu_stock"]["Pizza"] == 20     # dish missing from the token gets full stock

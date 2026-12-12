@@ -1,6 +1,6 @@
 """Conditional-edge routing functions. Each reads the state and returns the next node name."""
 
-from .state import Awaiting, OrderState, Status, order_attempts_exhausted
+from .state import Awaiting, OrderState, Status
 
 ASK_ORDER = "ask_order"
 TAKE_ORDER = "take_order"
@@ -70,9 +70,10 @@ class Router:
         return APOLOGIZE
 
     @staticmethod
-    def after_apologize(state: OrderState) -> str:
-        # Order attempts used up -> the chat ends; no "order anything else?" prompt.
-        return END_CHAT if order_attempts_exhausted(state) else ASK_REORDER
+    def after_order_finished(state: OrderState) -> str:
+        """After complete / apologize. The node sets DONE when the chat must end: order attempts
+        used up, or the chat's order limit reached. Then there is no "order anything else?"."""
+        return END_CHAT if state["awaiting"] == Awaiting.DONE else ASK_REORDER
 
     @staticmethod
     def after_reorder(state: OrderState) -> str:

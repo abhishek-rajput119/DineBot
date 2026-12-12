@@ -32,7 +32,7 @@ Check these on the first deploy:
 ## How the web app keeps state (no database)
 After every turn the server signs the chat state (counters, current order, this chat's menu stock) and sends it to the browser as a token. The browser sends it back with the next message. A changed token fails the signature check and is rejected. The browser keeps the transcript and token in `sessionStorage`, so a page refresh keeps the chat and closing the tab ends it. Each chat has its own menu stock.
 
-Limits on the public link: messages up to 300 characters and 40 turns per chat (`backend/app.py`).
+Limits on the public link: 3 orders per chat (`Settings.max_orders_per_chat`; the chat then ends), messages up to 300 characters, and 40 turns per chat (`backend/app.py`).
 
 ## API
 `POST /api/chat` returns a Server-Sent Events stream.

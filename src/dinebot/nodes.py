@@ -21,6 +21,12 @@ from .simulator import OutcomeSimulator
 from .state import Awaiting, FinalResult, OrderDetails, OrderState, Status, order_attempts_exhausted
 
 GOODBYE = "Thank you for visiting! Goodbye. 👋"
+ORDER_LIMIT = "You've reached the limit of {max} orders for this chat."
+
+
+def orders_left(state: OrderState, max_orders: int) -> int:
+    """Orders the customer can still place in this chat (finished orders count, whatever the result)."""
+    return max(max_orders - len(state["order_history"]), 0)
 
 
 def describe_state(state: OrderState) -> str:
@@ -264,19 +270,30 @@ def history_entry(state: OrderState, result: FinalResult) -> dict:
 class CompleteNode(BaseNode):
     name = "complete"
 
+    def __init__(self, llm: OrderLLM, max_orders: int) -> None:
+        super().__init__(llm)
+        self.max_orders = max_orders
+
     def __call__(self, state: OrderState) -> dict:
         order = state["order"]
         menu = Menu(state["menu_stock"])
         menu.deduct(order["dish_name"], order["required_quantity"])
-        message = self.say_llm("Tell the customer their order is complete and enjoy the meal.",
-                               describe_state(state))
-        return {"messages": [message], "final_result": FinalResult.COMPLETED,
-                "menu_stock": menu.stock(),
-                "order_history": [history_entry(state, FinalResult.COMPLETED)]}
+        messages = [self.say_llm("Tell the customer their order is complete and enjoy the meal.",
+                                 describe_state(state))]
+        update = {"final_result": FinalResult.COMPLETED, "menu_stock": menu.stock(),
+                  "order_history": [history_entry(state, FinalResult.COMPLETED)]}
+        if orders_left(state, self.max_orders) <= 1:  # this was the last order allowed in the chat
+            messages += [self.say(ORDER_LIMIT.format(max=self.max_orders)), self.say(GOODBYE)]
+            update["awaiting"] = Awaiting.DONE
+        return {"messages": messages, **update}
 
 
 class ApologizeNode(BaseNode):
     name = "apologize"
+
+    def __init__(self, llm: OrderLLM, max_orders: int) -> None:
+        super().__init__(llm)
+        self.max_orders = max_orders
 
     def __call__(self, state: OrderState) -> dict:
         messages = [self.say_llm(
@@ -291,6 +308,9 @@ class ApologizeNode(BaseNode):
         if order_attempts_exhausted(state):  # graph ends here, so close the chat
             messages.append(self.say(GOODBYE))
             update["awaiting"] = Awaiting.DONE
+        elif orders_left(state, self.max_orders) <= 1:  # this was the last order allowed in the chat
+            messages += [self.say(ORDER_LIMIT.format(max=self.max_orders)), self.say(GOODBYE)]
+            update["awaiting"] = Awaiting.DONE
         return {"messages": messages, **update}
 
 
@@ -301,17 +321,21 @@ class AskReorderNode(BaseNode):
 
     name = "ask_reorder"
 
-    PROMPT = "Would you like to order anything else?"
+    PROMPT = "Would you like to order anything else? ({left} of {max} orders left in this chat)"
     CLARIFY = ("Sorry, I didn't catch that. Tell me a dish and quantity to order "
                "(e.g. '2 Samosa'), or say 'no' to finish. Attempts left: {left}.")
 
-    def __init__(self, llm: OrderLLM, max_attempts: int) -> None:
+    def __init__(self, llm: OrderLLM, max_attempts: int, max_orders: int) -> None:
         super().__init__(llm)
         self.max_attempts = max_attempts
+        self.max_orders = max_orders
 
     def __call__(self, state: OrderState) -> dict:
         left = state["reorder_attempts_left"]
-        prompt = self.CLARIFY.format(left=left) if left < self.max_attempts else self.PROMPT
+        if left < self.max_attempts:
+            prompt = self.CLARIFY.format(left=left)
+        else:
+            prompt = self.PROMPT.format(left=orders_left(state, self.max_orders), max=self.max_orders)
         return {"messages": [self.say(prompt)], "awaiting": Awaiting.REORDER}
 
 

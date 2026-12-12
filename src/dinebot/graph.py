@@ -46,9 +46,10 @@ class RestaurantOrderAgent:
         g.add_node(r.USER_DECISION, UserDecisionNode(llm))
         g.add_node(r.COOK, CookNode(llm, self.cook_simulator))
         g.add_node(r.SERVE, ServeNode(llm, self.serve_simulator))
-        g.add_node(r.COMPLETE, CompleteNode(llm))
-        g.add_node(r.APOLOGIZE, ApologizeNode(llm))
-        g.add_node(r.ASK_REORDER, AskReorderNode(llm, self.settings.reorder_attempts))
+        s = self.settings
+        g.add_node(r.COMPLETE, CompleteNode(llm, s.max_orders_per_chat))
+        g.add_node(r.APOLOGIZE, ApologizeNode(llm, s.max_orders_per_chat))
+        g.add_node(r.ASK_REORDER, AskReorderNode(llm, s.reorder_attempts, s.max_orders_per_chat))
         g.add_node(r.REORDER, ReorderNode(llm, self._fresh_fields))
 
         g.add_conditional_edges(START, r.Router.entry,
@@ -64,8 +65,8 @@ class RestaurantOrderAgent:
                                 [r.COOK, r.ORDER_CONFIRM, r.ASK_DECISION, r.APOLOGIZE])
         g.add_conditional_edges(r.COOK, r.Router.after_cook, [r.SERVE, r.COOK, r.APOLOGIZE])
         g.add_conditional_edges(r.SERVE, r.Router.after_serve, [r.COMPLETE, r.COOK, r.APOLOGIZE])
-        g.add_edge(r.COMPLETE, r.ASK_REORDER)
-        g.add_conditional_edges(r.APOLOGIZE, r.Router.after_apologize, [r.ASK_REORDER, END])
+        for finished in (r.COMPLETE, r.APOLOGIZE):
+            g.add_conditional_edges(finished, r.Router.after_order_finished, [r.ASK_REORDER, END])
         g.add_conditional_edges(r.REORDER, r.Router.after_reorder,
                                 [r.ASK_ORDER, r.ORDER_CONFIRM, r.ASK_REORDER, END])
         return g.compile()

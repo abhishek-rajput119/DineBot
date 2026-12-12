@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from itsdangerous import BadSignature, URLSafeSerializer
 
+from dinebot.menu import DEFAULT_MENU
 from dinebot.state import Awaiting, FinalResult, OrderState, Status
 
 TOKEN_VERSION = 1
@@ -50,10 +51,15 @@ class StateCodec:
         state["awaiting"] = Awaiting(state["awaiting"])
         if state.get("final_result"):
             state["final_result"] = FinalResult(state["final_result"])
+        # A token made before a menu change still carries the old dishes. Match it to the
+        # current menu: keep this chat's stock for dishes still on it, drop removed dishes,
+        # add new ones at full stock.
+        stock = state.get("menu_stock") or {}
+        state["menu_stock"] = {dish: stock.get(dish, qty) for dish, qty in DEFAULT_MENU.items()}
         return Session(state=state, turns=int(payload["turns"]))
 
 
-def public_view(state: OrderState) -> dict:
+def public_view(state: OrderState, max_orders: int) -> dict:
     """What the frontend shows next to the chat (menu, current order, counters)."""
     return {
         "awaiting": str(state["awaiting"]),
@@ -63,4 +69,5 @@ def public_view(state: OrderState) -> dict:
                     "serve": state["serve_retries"]},
         "menu": state["menu_stock"],
         "history": state["order_history"],
+        "orders": {"used": len(state["order_history"]), "max": max_orders},
     }

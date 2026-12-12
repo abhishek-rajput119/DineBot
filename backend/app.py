@@ -88,7 +88,8 @@ def create_app(agent: RestaurantOrderAgent | None = None, secret_key: str | None
                 return _error("This chat reached its message limit. Please start a new chat.", 429)
 
         events = agent.turn(session.state, message)
-        body = stream_with_context(stream_turn(events, codec, session.turns + (1 if message else 0)))
+        turns = session.turns + (1 if message else 0)
+        body = stream_with_context(stream_turn(events, codec, turns, agent.settings.max_orders_per_chat))
         return Response(body, mimetype="text/event-stream",
                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

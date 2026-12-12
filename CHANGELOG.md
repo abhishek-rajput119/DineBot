@@ -2,6 +2,70 @@
 
 All changes to DineBot are recorded here, newest first.
 
+## 2026-12-12 – UI redesign: premium dark theme, execution timeline
+
+The frontend is restyled on a fixed set of design tokens. The graph, the API, the event format and the model are unchanged; the only backend change is the stale-menu fix below.
+
+### Design system (`frontend/static/css/app.css`, rewritten)
+- **Colour tokens:** four surface levels (app, sidebar, card, elevated), three text levels, and an amber accent for the brand and actions. Green means success, coral means failure, blue means information.
+- **Shared scales:** a 4px spacing grid, an 11–15px type scale using Inter or the system font, and 6/8/10px corner radii. Borders replace glows and large shadows.
+- **Focus, scrollbars and motion:** an amber focus ring on every control, subtle scrollbars, and all motion switched off under "reduce motion".
+- **Removed:** the light green menu panel and its animated shining border from the previous change.
+
+### Components
+| Area | Change |
+|---|---|
+| Top bar | Amber cloche logo mark, name, divider and subtitle. "New chat" is a quiet outlined button with a plus icon. A softer bottom border. |
+| Chat | Assistant messages sit on charcoal cards and user messages on amber-tinted cards. The conversation is centred in a readable 760px column, and long text wraps. A system divider marks the end of a chat. |
+| **Execution timeline** | Order confirmed, cooked, cooking failed, retrying cook, served and serving failed are now compact steps grouped in one block, with a coloured dot, a label and the detail, e.g. "Serving failed · 1 serve retry left · No cook retries left to re-cook". Steps appear one after another about 0.2 s apart. The browser builds them from the node name and the fixed text of each message, and any unrecognised text is shown in full. Conversational and LLM messages stay as bubbles. |
+| Menu | Charcoal card. Each dish row shows a green / amber / grey availability dot and "N left" or "Sold out". The dish being ordered gets a thin amber bar and tint. Hover states. |
+| Current order | Dish × quantity with a status badge coloured by meaning. Order attempts, cook retries and serve retries in one compact 3-column row, red at 0. Order history shows "N of 3 orders left" and tags each order as Completed (green), a failure reason such as "Unavailable" or "Serve failed" (coral), or Cancelled (grey, struck through). |
+| Composer | Dark input field with an amber focus ring, an icon send button with an aria-label, a visually hidden label, and the hint "One dish and a quantity per order · Enter to send". |
+| Responsive | Narrower sidebar under 1100px. Under 860px the sidebar becomes a collapsible panel above the chat. Under 520px the subtitle, the "New chat" label and the hint are hidden, and messages use up to 94% of the width. |
+
+### Bug fix: old chat could order a removed dish
+After the menu was cut to 9 dishes, a chat restored from the browser (sessionStorage) confirmed "2 x Manchurian". Its signed token was made before the change, and it carried its own copy of the 15-dish stock. `StateCodec.load` (`backend/sessions.py`) now matches a token's stock to the current menu. It keeps the chat's stock for dishes still on the menu, drops removed dishes, and adds new dishes at full stock. Test: `test_old_token_stock_is_matched_to_current_menu`.
+
+### Files
+`frontend/static/css/app.css`, `frontend/templates/index.html`, `frontend/static/js/chat.js`, `backend/sessions.py`, `tests/test_web.py`.
+
+Checks: `uv run pytest -q` → 23 passed. `chat.js` parsed with JavaScriptCore (`osascript -l JavaScript`), and the timeline parser was checked against every fixed kitchen and order message. There's no JS/CSS build or lint setup in the repo.
+
+## 2026-12-12 – Smaller menu; light green menu card; order summary always in view
+
+### Changes
+| File | Change |
+|---|---|
+| `src/dinebot/menu.py` | Menu cut from 15 to 9 dishes: Burger, Pizza, Momos, Paneer Tikka, Noodles, Dosa, Idli, Samosa, Cold Coffee. Removed Pasta, Sandwich, French Fries, Spring Rolls, Manchurian and Garlic Bread. The kept dishes include every dish the tests use. This now differs from the 15-dish menu in `prompt.md`. |
+| `frontend/static/css/app.css` | The sidebar fits the window. The order summary card never shrinks, and on a short window only the menu list scrolls inside its card, so the summary stays visible without scrolling the page. Menu rows are a little more compact. |
+| `frontend/static/css/app.css` | The menu card has a light green gradient background with dark green text, and a shining border: a gradient that slowly rotates around the card, with a soft green glow. Quantity badges are dark green, low stock is amber, sold out is grey, and the dish being ordered is highlighted in amber. The animation is off when the OS "reduce motion" setting is on. |
+| `frontend/templates/index.html` | Menu card gets the `menu-card` class. |
+
+Tests: `uv run pytest -q` → 22 passed.
+
+## 2026-12-12 – Chat ends after 3 orders
+
+### Problem
+On the web demo one chat could go on placing orders indefinitely. The reported chat had 5 orders, and the status card's "Order tries" stayed at 2–3. Every order uses LLM calls, so anyone playing with the public link could use up the Groq token budget.
+
+### Root cause
+- No limit existed on the number of orders in one chat. After every finished order the graph went back to "Would you like to order anything else?".
+- "Order tries", "Cook retries" and "Serve retries" belong to one order. `prompt.md` gives each order 3 order attempts and 2 cook/serve retries, and `fresh_order_fields` resets them when the next order starts. That's why they never went down across orders. They work as designed, but they can't serve as a chat-wide limit.
+
+### Fix
+| File | Change |
+|---|---|
+| `config.py` | New setting `max_orders_per_chat = 3`. |
+| `nodes.py` | Every finished order counts, completed or not (the length of `order_history`). When `complete` or `apologize` finishes the last allowed order, it says "You've reached the limit of 3 orders for this chat." and then goodbye, and sets `awaiting = DONE`. The reorder prompt now shows what's left: "Would you like to order anything else? (2 of 3 orders left in this chat)". |
+| `routers.py`, `graph.py` | `complete` and `apologize` share `Router.after_order_finished`, which goes to END when the node set DONE and to `ask_reorder` otherwise. This replaces the fixed `complete → ask_reorder` edge and `after_apologize`. |
+| `backend/sessions.py`, `streaming.py`, `app.py` | The view sent to the browser includes `orders: {used, max}`. |
+| `frontend/` | The "This chat" heading shows "· 2 of 3 orders left" (red at 0). |
+| `tests/test_web.py` | Added `test_chat_ends_after_three_orders_whatever_the_result` and `test_order_limit_after_a_failed_order_ends_chat`. Updated the reorder prompt text. |
+
+The per-order counters are unchanged. A chat now makes a bounded number of LLM calls: 3 orders × (up to 3 order attempts + 3 unclear reorder replies), plus the existing cap of 40 turns per chat.
+
+Tests: `uv run pytest -q` → 22 passed.
+
 ## 2026-12-08 – Web app (Flask + Vercel) with streaming replies
 
 Branch: `feature/flask-web-app` (from `hotfix/reorder-attempt`).
